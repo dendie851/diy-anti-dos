@@ -1,0 +1,64 @@
+services:
+  nginx-proxy:
+    image: nginx:alpine
+    container_name: nginx-proxy
+    restart: unless-stopped
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - '80:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./logs:/var/log/nginx
+    depends_on:
+      - backend-abc
+    networks:
+      - anti-dos-network
+    command: >
+      sh -c "apk add --no-cache iptables &&
+             iptables -F INPUT &&
+             iptables -P INPUT DROP &&
+             # 1. Izinkan trafik loopback dan yang sudah terjalin
+             iptables -A INPUT -i lo -j ACCEPT &&
+             iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+             # 2. WHITELIST: Cloudflare dan Owner
+             iptables -A INPUT -s 172.28.0.100 -p tcp --dport 80 -j ACCEPT &&
+             iptables -A INPUT -s 192.168.100.35 -p tcp --dport 80 -j ACCEPT &&
+             iptables -A INPUT -s 172.28.0.100 -p tcp --dport 443 -j ACCEPT &&
+             iptables -A INPUT -s 192.168.100.35 -p tcp --dport 443 -j ACCEPT &&
+             # 3. Izinkan trafik internal antar container (Docker subnet biasanya 172.18.0.0/16 atau 172.19.0.0/16)
+             # Agar healthcheck atau interaksi antar service tetap jalan
+             iptables -A INPUT -s 172.16.0.0/12 -j ACCEPT &&
+             nginx -g 'daemon off;'"
+
+  backend-abc:
+    image: httpd:alpine
+    container_name: backend-abc
+    restart: unless-stopped
+    ports:
+      - '8080:8080'
+    command: >
+      /bin/sh -c "sed -i 's/^Listen 80$/Listen 8080/' /usr/local/apache2/conf/httpd.conf && 
+                  echo '<h1>Selamat di Aplikasi ABC</h1>' > /usr/local/apache2/htdocs/index.html && 
+                  httpd-foreground"
+    networks:
+      - anti-dos-network
+
+  fail2ban:
+    image: crazymax/fail2ban:latest
+    container_name: fail2ban
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./fail2ban/filter.d:/etc/fail2ban/filter.d:ro
+      - ./fail2ban/jail.local:/etc/fail2ban/jail.local:ro
+      - ./logs:/var/log/nginx:ro
+    restart: unless-stopped
+
+networks:
+  anti-dos-network:
+    name: anti-dos-network
+    driver: bridge
